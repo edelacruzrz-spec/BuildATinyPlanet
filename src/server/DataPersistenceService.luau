@@ -3,6 +3,7 @@ local HttpService = game:GetService("HttpService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
+local AscensionConfig = require(ReplicatedStorage:WaitForChild("AscensionConfig"))
 local CreatureConfig = require(ReplicatedStorage:WaitForChild("CreatureConfig"))
 local GameConstants = require(ReplicatedStorage:WaitForChild("GameConstants"))
 local UpgradeConfig = require(ReplicatedStorage:WaitForChild("UpgradeConfig"))
@@ -43,6 +44,9 @@ local function getDefaultState(): PlayerDataService.PlayerState
 		UpgradeLevel = GameConstants.InitialState.UpgradeLevel,
 		TotalEnergyEarned = GameConstants.InitialState.TotalEnergyEarned,
 		DiscoveredCreatures = {},
+		Stardust = GameConstants.InitialState.Stardust,
+		AscensionCount = GameConstants.InitialState.AscensionCount,
+		PermanentUpgrades = AscensionConfig.GetDefaultPermanentUpgrades(),
 	}
 end
 
@@ -59,13 +63,14 @@ local function migrateStoredData(rawData: any): (any, string?, boolean)
 	local rawSchemaVersion = rawData.SchemaVersion
 
 	if rawSchemaVersion == nil or rawSchemaVersion == 1 then
-		return {
+		rawData = {
 			SchemaVersion = 2,
 			Energy = rawData.Energy,
 			UpgradeLevel = rawData.UpgradeLevel,
 			TotalEnergyEarned = rawData.TotalEnergyEarned,
 			DiscoveredCreatures = {},
-		}, nil, true
+		}
+		rawSchemaVersion = 2
 	end
 
 	if
@@ -81,10 +86,45 @@ local function migrateStoredData(rawData: any): (any, string?, boolean)
 	end
 
 	if rawSchemaVersion == 2 then
+		return {
+			SchemaVersion = 3,
+			Energy = rawData.Energy,
+			UpgradeLevel = rawData.UpgradeLevel,
+			TotalEnergyEarned = rawData.TotalEnergyEarned,
+			DiscoveredCreatures = rawData.DiscoveredCreatures,
+			Stardust = 0,
+			AscensionCount = 0,
+			PermanentUpgrades = AscensionConfig.GetDefaultPermanentUpgrades(),
+		}, nil, true
+	end
+
+	if rawSchemaVersion == 3 then
 		return rawData, nil, false
 	end
 
 	return nil, "Stored schema cannot be migrated by this server", false
+end
+
+local function sanitizePermanentUpgrades(rawUpgrades: any): ({ [string]: number }, boolean)
+	local sanitized = AscensionConfig.GetDefaultPermanentUpgrades()
+	if type(rawUpgrades) ~= "table" then
+		return sanitized, true
+	end
+
+	local changed = false
+	for key in rawUpgrades do
+		if type(key) ~= "string" or not AscensionConfig.GetPermanentUpgrade(key) then
+			changed = true
+		end
+	end
+
+	for _, upgrade in AscensionConfig.GetAllPermanentUpgrades() do
+		local level, levelChanged =
+			sanitizeNonNegativeInteger(rawUpgrades[upgrade.Id], 0, upgrade.MaxLevel)
+		sanitized[upgrade.Id] = level
+		changed = changed or levelChanged
+	end
+	return sanitized, changed
 end
 
 local function sanitizeDiscoveredCreatures(rawCollection: any): ({ [string]: boolean }, boolean)
@@ -137,6 +177,18 @@ local function sanitizeStoredData(rawData: any): (PlayerDataService.PlayerState?
 	)
 	local discoveredCreatures, collectionChanged =
 		sanitizeDiscoveredCreatures(migratedData.DiscoveredCreatures)
+	local stardust, stardustChanged = sanitizeNonNegativeInteger(
+		migratedData.Stardust,
+		GameConstants.InitialState.Stardust,
+		GameConstants.MaxPersistentInteger
+	)
+	local ascensionCount, ascensionChanged = sanitizeNonNegativeInteger(
+		migratedData.AscensionCount,
+		GameConstants.InitialState.AscensionCount,
+		GameConstants.MaxPersistentInteger
+	)
+	local permanentUpgrades, permanentChanged =
+		sanitizePermanentUpgrades(migratedData.PermanentUpgrades)
 
 	if totalEnergyEarned < energy then
 		totalEnergyEarned = energy
@@ -148,7 +200,19 @@ local function sanitizeStoredData(rawData: any): (PlayerDataService.PlayerState?
 		UpgradeLevel = upgradeLevel,
 		TotalEnergyEarned = totalEnergyEarned,
 		DiscoveredCreatures = discoveredCreatures,
-	}, nil, energyChanged or levelChanged or totalChanged or collectionChanged or wasMigrated
+		Stardust = stardust,
+		AscensionCount = ascensionCount,
+		PermanentUpgrades = permanentUpgrades,
+	},
+		nil,
+		energyChanged
+			or levelChanged
+			or totalChanged
+			or collectionChanged
+			or stardustChanged
+			or ascensionChanged
+			or permanentChanged
+			or wasMigrated
 end
 
 local function getForeignSessionLockInfo(
@@ -200,6 +264,9 @@ local function makeStoredRecord(
 		UpgradeLevel = state.UpgradeLevel,
 		TotalEnergyEarned = state.TotalEnergyEarned,
 		DiscoveredCreatures = discoveredCreatures,
+		Stardust = state.Stardust,
+		AscensionCount = state.AscensionCount,
+		PermanentUpgrades = table.clone(state.PermanentUpgrades),
 		UpdatedAt = now,
 	}
 
@@ -436,9 +503,11 @@ end
 function DataPersistenceService.SavePlayer(
 	player: Player,
 	releaseSession: boolean,
-	reason: string
+	reason: string,
+	waitForExistingSave: boolean?
 ): (boolean, string?)
-	local acquired, acquireError = acquireSaveSlot(player, releaseSession)
+	local acquired, acquireError =
+		acquireSaveSlot(player, releaseSession or waitForExistingSave == true)
 	if not acquired then
 		return false, acquireError
 	end
@@ -678,7 +747,7 @@ function DataPersistenceService.ResetPlayerProfileForStudio(player: Player)
 
 			print(
 				string.format(
-					"[DataPersistence] Reset %s (SchemaVersion=%d, Energy=0, UpgradeLevel=0, TotalEnergyEarned=0, Discoveries=0)",
+					"[DataPersistence] Reset %s (SchemaVersion=%d, Energy=0, UpgradeLevel=0, TotalEnergyEarned=0, Discoveries=0, Stardust=0, Ascensions=0)",
 					player.Name,
 					GameConstants.DataSchemaVersion
 				)

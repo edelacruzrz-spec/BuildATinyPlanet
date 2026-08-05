@@ -8,7 +8,7 @@ local GameConstants = {
 	CreatureDiscoverCooldown = 0.5,
 
 	DataStoreName = "BuildATinyPlanet_PlayerData_v1",
-	DataSchemaVersion = 2,
+	DataSchemaVersion = 3,
 	DataStoreKeyPrefix = "Player_",
 	AutosaveInterval = 90,
 	DataStoreMaxAttempts = 3,
@@ -35,6 +35,14 @@ local GameConstants = {
 		UpgradeLevel = 0,
 		TotalEnergyEarned = 0,
 		DiscoveredCreatures = table.freeze({}),
+		Stardust = 0,
+		AscensionCount = 0,
+		PermanentUpgrades = table.freeze({
+			CosmicEfficiency = 0,
+			CoreResonance = 0,
+			CreatureMagnetism = 0,
+			RareSignal = 0,
+		}),
 	}),
 }
 

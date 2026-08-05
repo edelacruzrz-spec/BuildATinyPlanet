@@ -12,13 +12,17 @@ DataStore nativo, schema versionado, autosave, reintentos, sanitización, cierre
 
 Veinte upgrades, cuatro biomas acumulativos, transiciones visuales, UI de progreso y restauración completa desde `UpgradeLevel`.
 
+## Etapa 3.5 — Visual polish — COMPLETA
+
+Planetas y criaturas con visuales nativos ligeros, feedback compacto y presentación responsive.
+
 ## Etapa 4 — Criaturas y colección — COMPLETA
 
 Dieciséis criaturas, rareza, spawning y descubrimiento autoritativos, colección persistente y migración segura a Schema 2.
 
-## Etapa 5 — Ascension
+## Etapa 5 — Ascension — COMPLETA
 
-Crear un reinicio voluntario con ventajas permanentes y nuevas capas de crecimiento.
+Reinicio voluntario al nivel 20, Stardust persistente, cuatro mejoras permanentes y migración segura a Schema 3.
 
 ## Etapa 6 — Contenido renovable
 

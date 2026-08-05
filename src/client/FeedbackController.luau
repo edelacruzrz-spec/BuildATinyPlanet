@@ -280,6 +280,14 @@ function FeedbackController:Show(payload)
 		self:ShowCreature(payload.Name, payload.Rarity, payload.Biome, payload.IsNew == true)
 	elseif payload.Kind == "Notice" and type(payload.Message) == "string" then
 		self:ShowNotice(payload.Message)
+	elseif payload.Kind == "Ascension" and type(payload.Reward) == "number" then
+		self:ShowNotice(string.format("ASCENDED · +%d STARDUST", payload.Reward))
+	elseif
+		payload.Kind == "PermanentUpgrade"
+		and type(payload.Name) == "string"
+		and type(payload.Level) == "number"
+	then
+		self:ShowNotice(string.format("%s · LEVEL %d", payload.Name:upper(), payload.Level))
 	end
 end
 

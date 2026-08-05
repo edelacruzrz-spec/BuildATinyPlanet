@@ -1,6 +1,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
+local AscensionConfig = require(ReplicatedStorage:WaitForChild("AscensionConfig"))
 local CreatureConfig = require(ReplicatedStorage:WaitForChild("CreatureConfig"))
 local GameConstants = require(ReplicatedStorage:WaitForChild("GameConstants"))
 local UpgradeConfig = require(ReplicatedStorage:WaitForChild("UpgradeConfig"))
@@ -12,11 +13,19 @@ export type PlayerState = {
 	UpgradeLevel: number,
 	TotalEnergyEarned: number,
 	DiscoveredCreatures: { [string]: boolean },
+	Stardust: number,
+	AscensionCount: number,
+	PermanentUpgrades: { [string]: number },
 }
 
 type PlayerEntry = {
 	Status: LoadStatus,
 	Data: PlayerState?,
+	CriticalOperationInProgress: boolean,
+}
+
+export type CriticalTransaction = {
+	PreviousState: PlayerState,
 }
 
 local entries: { [Player]: PlayerEntry } = {}
@@ -31,6 +40,26 @@ local function copyDiscoveredCreatures(discoveredCreatures: { [string]: boolean 
 		end
 	end
 	return copy
+end
+
+local function copyPermanentUpgrades(permanentUpgrades: { [string]: number }): { [string]: number }
+	local copy = {}
+	for _, upgrade in AscensionConfig.GetAllPermanentUpgrades() do
+		copy[upgrade.Id] = permanentUpgrades[upgrade.Id] or 0
+	end
+	return copy
+end
+
+local function copyPlayerState(state: PlayerState): PlayerState
+	return {
+		Energy = state.Energy,
+		UpgradeLevel = state.UpgradeLevel,
+		TotalEnergyEarned = state.TotalEnergyEarned,
+		DiscoveredCreatures = copyDiscoveredCreatures(state.DiscoveredCreatures),
+		Stardust = state.Stardust,
+		AscensionCount = state.AscensionCount,
+		PermanentUpgrades = copyPermanentUpgrades(state.PermanentUpgrades),
+	}
 end
 
 local function getLoadedState(player: Player): PlayerState?
@@ -50,6 +79,7 @@ function PlayerDataService.BeginLoading(player: Player): boolean
 	entries[player] = {
 		Status = "Loading",
 		Data = nil,
+		CriticalOperationInProgress = false,
 	}
 	return true
 end
@@ -65,6 +95,9 @@ function PlayerDataService.ApplyLoaded(player: Player, loadedState: PlayerState)
 		UpgradeLevel = loadedState.UpgradeLevel,
 		TotalEnergyEarned = loadedState.TotalEnergyEarned,
 		DiscoveredCreatures = copyDiscoveredCreatures(loadedState.DiscoveredCreatures),
+		Stardust = loadedState.Stardust,
+		AscensionCount = loadedState.AscensionCount,
+		PermanentUpgrades = copyPermanentUpgrades(loadedState.PermanentUpgrades),
 	}
 	entry.Status = "Loaded"
 	return true
@@ -76,12 +109,14 @@ function PlayerDataService.MarkLoadFailed(player: Player)
 		entries[player] = {
 			Status = "LoadFailed",
 			Data = nil,
+			CriticalOperationInProgress = false,
 		}
 		return
 	end
 
 	entry.Status = "LoadFailed"
 	entry.Data = nil
+	entry.CriticalOperationInProgress = false
 end
 
 function PlayerDataService.Destroy(player: Player)
@@ -107,12 +142,7 @@ function PlayerDataService.ExportPersistentState(player: Player): PlayerState?
 		return nil
 	end
 
-	return {
-		Energy = state.Energy,
-		UpgradeLevel = state.UpgradeLevel,
-		TotalEnergyEarned = state.TotalEnergyEarned,
-		DiscoveredCreatures = copyDiscoveredCreatures(state.DiscoveredCreatures),
-	}
+	return copyPlayerState(state)
 end
 
 function PlayerDataService.IsCreatureDiscovered(player: Player, creatureId: string): boolean
@@ -128,6 +158,10 @@ function PlayerDataService.DiscoverCreature(player: Player, creatureId: string):
 	local state = getLoadedState(player)
 	if not state then
 		return false, "NoData"
+	end
+	local entry = entries[player]
+	if entry and entry.CriticalOperationInProgress then
+		return false, "DataBusy"
 	end
 
 	if not CreatureConfig.IsValidId(creatureId) then
@@ -168,7 +202,17 @@ function PlayerDataService.GetStats(player: Player)
 		return nil
 	end
 
-	return UpgradeConfig.GetStatsForLevel(state.UpgradeLevel)
+	local baseStats = UpgradeConfig.GetStatsForLevel(state.UpgradeLevel)
+	return {
+		EnergyPerSecond = math.floor(
+			baseStats.EnergyPerSecond
+				* AscensionConfig.GetEnergyPerSecondMultiplier(state.PermanentUpgrades)
+		),
+		EnergyPerInteraction = math.floor(
+			baseStats.EnergyPerInteraction
+				* AscensionConfig.GetInteractionMultiplier(state.PermanentUpgrades)
+		),
+	}
 end
 
 function PlayerDataService.GetSnapshot(player: Player)
@@ -177,7 +221,7 @@ function PlayerDataService.GetSnapshot(player: Player)
 		return nil
 	end
 
-	local stats = UpgradeConfig.GetStatsForLevel(state.UpgradeLevel)
+	local stats = PlayerDataService.GetStats(player)
 	local nextUpgrade = UpgradeConfig.GetNextUpgrade(state.UpgradeLevel)
 	local currentBiome = UpgradeConfig.GetBiomeForLevel(state.UpgradeLevel)
 	local collection = PlayerDataService.GetCollectionSnapshot(player)
@@ -207,6 +251,11 @@ function PlayerDataService.GetSnapshot(player: Player)
 		DiscoveredCreatures = collection.DiscoveredCreatures,
 		DiscoveredCreatureCount = collection.DiscoveredCreatureCount,
 		CreatureCount = collection.CreatureCount,
+		Stardust = state.Stardust,
+		AscensionCount = state.AscensionCount,
+		PermanentUpgrades = copyPermanentUpgrades(state.PermanentUpgrades),
+		AscensionReward = AscensionConfig.GetStardustReward(state.AscensionCount),
+		CanAscend = state.UpgradeLevel == UpgradeConfig.GetCount(),
 		CanAffordNextUpgrade = nextUpgrade ~= nil and state.Energy >= nextUpgrade.Cost,
 		IsComplete = nextUpgrade == nil,
 	}
@@ -222,11 +271,19 @@ function PlayerDataService.ResetProfileForStudio(player: Player)
 	if not state then
 		return nil
 	end
+	local entry = entries[player]
+	if entry and entry.CriticalOperationInProgress then
+		return nil
+	end
 
 	state.Energy = GameConstants.InitialState.Energy
 	state.UpgradeLevel = GameConstants.InitialState.UpgradeLevel
 	state.TotalEnergyEarned = GameConstants.InitialState.TotalEnergyEarned
 	state.DiscoveredCreatures = {}
+	state.Stardust = GameConstants.InitialState.Stardust
+	state.AscensionCount = GameConstants.InitialState.AscensionCount
+	state.PermanentUpgrades =
+		copyPermanentUpgrades(GameConstants.InitialState.PermanentUpgrades)
 
 	return PlayerDataService.GetSnapshot(player)
 end
@@ -234,6 +291,11 @@ end
 function PlayerDataService.AddEnergy(player: Player, amount: number)
 	local state = getLoadedState(player)
 	if not state then
+		return nil
+	end
+
+	local entry = entries[player]
+	if entry and entry.CriticalOperationInProgress then
 		return nil
 	end
 
@@ -257,6 +319,11 @@ function PlayerDataService.TryPurchaseNext(player: Player)
 		return false, "NoData", nil, nil
 	end
 
+	local entry = entries[player]
+	if entry and entry.CriticalOperationInProgress then
+		return false, "DataBusy", nil, PlayerDataService.GetSnapshot(player)
+	end
+
 	local nextUpgrade = UpgradeConfig.GetNextUpgrade(state.UpgradeLevel)
 	if not nextUpgrade then
 		return false, "Complete", nil, PlayerDataService.GetSnapshot(player)
@@ -274,6 +341,105 @@ function PlayerDataService.TryPurchaseNext(player: Player)
 	state.UpgradeLevel = nextUpgrade.Level
 
 	return true, nil, nextUpgrade, PlayerDataService.GetSnapshot(player)
+end
+
+function PlayerDataService.BeginAscension(
+	player: Player
+): (boolean, string?, number?, CriticalTransaction?)
+	local state = getLoadedState(player)
+	local entry = entries[player]
+	if not state or not entry then
+		return false, "NoData", nil, nil
+	end
+	if entry.CriticalOperationInProgress then
+		return false, "DataBusy", nil, nil
+	end
+	if state.UpgradeLevel ~= UpgradeConfig.GetCount() then
+		return false, "NotReady", nil, nil
+	end
+
+	entry.CriticalOperationInProgress = true
+	local transaction: CriticalTransaction = {
+		PreviousState = copyPlayerState(state),
+	}
+	local reward = AscensionConfig.GetStardustReward(state.AscensionCount)
+	state.Energy = 0
+	state.UpgradeLevel = 0
+	state.Stardust += reward
+	state.AscensionCount += 1
+
+	return true, nil, reward, transaction
+end
+
+function PlayerDataService.BeginPermanentUpgradePurchase(
+	player: Player,
+	upgradeId: string
+): (boolean, string?, any?, number?, CriticalTransaction?)
+	local state = getLoadedState(player)
+	local entry = entries[player]
+	if not state or not entry then
+		return false, "NoData", nil, nil, nil
+	end
+	if entry.CriticalOperationInProgress then
+		return false, "DataBusy", nil, nil, nil
+	end
+
+	local upgrade = AscensionConfig.GetPermanentUpgrade(upgradeId)
+	if not upgrade then
+		return false, "InvalidUpgrade", nil, nil, nil
+	end
+
+	local currentLevel = state.PermanentUpgrades[upgradeId] or 0
+	local cost = AscensionConfig.GetNextUpgradeCost(upgradeId, currentLevel)
+	if not cost then
+		return false, "MaxLevel", upgrade, nil, nil
+	end
+	if state.Stardust < cost then
+		return false, "NotEnoughStardust", upgrade, cost, nil
+	end
+
+	entry.CriticalOperationInProgress = true
+	local transaction: CriticalTransaction = {
+		PreviousState = copyPlayerState(state),
+	}
+	state.Stardust -= cost
+	state.PermanentUpgrades[upgradeId] = currentLevel + 1
+
+	return true, nil, upgrade, cost, transaction
+end
+
+function PlayerDataService.CompleteCriticalOperation(player: Player): boolean
+	local entry = entries[player]
+	if not entry or not entry.CriticalOperationInProgress then
+		return false
+	end
+	entry.CriticalOperationInProgress = false
+	return true
+end
+
+function PlayerDataService.RollbackCriticalOperation(
+	player: Player,
+	transaction: CriticalTransaction
+): boolean
+	local entry = entries[player]
+	if not entry or not entry.CriticalOperationInProgress then
+		return false
+	end
+	entry.Data = copyPlayerState(transaction.PreviousState)
+	entry.CriticalOperationInProgress = false
+	return true
+end
+
+function PlayerDataService.GetCreatureBonuses(player: Player)
+	local state = getLoadedState(player)
+	if not state then
+		return nil
+	end
+	return {
+		IntervalMultiplier =
+			AscensionConfig.GetCreatureIntervalMultiplier(state.PermanentUpgrades),
+		PermanentUpgrades = copyPermanentUpgrades(state.PermanentUpgrades),
+	}
 end
 
 return PlayerDataService

@@ -1,6 +1,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local GameConstants = require(ReplicatedStorage:WaitForChild("GameConstants"))
+local AscensionController = require(script.Parent:WaitForChild("AscensionController"))
 local CollectionController = require(script.Parent:WaitForChild("CollectionController"))
 local UIController = require(script.Parent:WaitForChild("UIController"))
 local FeedbackController = require(script.Parent:WaitForChild("FeedbackController"))
@@ -8,12 +9,23 @@ local FeedbackController = require(script.Parent:WaitForChild("FeedbackControlle
 local remotes = ReplicatedStorage:WaitForChild(GameConstants.RemotesFolderName)
 local getState = remotes:WaitForChild("GetState") :: RemoteFunction
 local purchaseUpgrade = remotes:WaitForChild("PurchaseUpgrade") :: RemoteEvent
+local ascend = remotes:WaitForChild("Ascend") :: RemoteEvent
+local buyPermanentUpgrade = remotes:WaitForChild("BuyPermanentUpgrade") :: RemoteEvent
 local stateUpdate = remotes:WaitForChild("StateUpdate") :: RemoteEvent
 local feedbackRemote = remotes:WaitForChild("Feedback") :: RemoteEvent
 
 local ui = UIController.new()
 local feedback = FeedbackController.new(ui.ScreenGui, ui)
 local collection = CollectionController.new(ui.ScreenGui)
+local ascension = AscensionController.new(
+	ui.ScreenGui,
+	function()
+		ascend:FireServer()
+	end,
+	function(upgradeId)
+		buyPermanentUpgrade:FireServer(upgradeId)
+	end
+)
 
 local purchaseDebounce = false
 
@@ -30,10 +42,15 @@ ui:SetPurchaseHandler(function()
 	end)
 end)
 
+ui:SetAscendHandler(function()
+	ascension:OpenAscension()
+end)
+
 stateUpdate.OnClientEvent:Connect(function(snapshot)
 	if type(snapshot) == "table" then
 		ui:Update(snapshot)
 		collection:Update(snapshot)
+		ascension:Update(snapshot)
 	end
 end)
 
@@ -50,6 +67,7 @@ task.spawn(function()
 		if success and type(snapshot) == "table" then
 			ui:Update(snapshot)
 			collection:Update(snapshot)
+			ascension:Update(snapshot)
 			return
 		end
 

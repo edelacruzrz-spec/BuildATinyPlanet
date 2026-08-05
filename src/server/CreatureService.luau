@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
+local AscensionConfig = require(ReplicatedStorage:WaitForChild("AscensionConfig"))
 local CreatureConfig = require(ReplicatedStorage:WaitForChild("CreatureConfig"))
 local GameConstants = require(ReplicatedStorage:WaitForChild("GameConstants"))
 local CreatureVisuals = require(script.Parent:WaitForChild("CreatureVisuals"))
@@ -80,7 +81,7 @@ local function chooseSpawnPoint(
 	return validCandidates[randomGenerator:NextInteger(1, #validCandidates)]
 end
 
-local function chooseWeightedCreature(upgradeLevel: number)
+local function chooseWeightedCreature(upgradeLevel: number, permanentUpgrades)
 	local available = CreatureConfig.GetAvailableForLevel(upgradeLevel)
 	if #available == 0 then
 		return nil
@@ -88,13 +89,21 @@ local function chooseWeightedCreature(upgradeLevel: number)
 
 	local totalWeight = 0
 	for _, creature in available do
-		totalWeight += creature.SpawnWeight
+		totalWeight += AscensionConfig.GetCreatureSpawnWeight(
+			creature.SpawnWeight,
+			creature.Rarity,
+			permanentUpgrades
+		)
 	end
 
 	local roll = randomGenerator:NextNumber(0, totalWeight)
 	local cumulativeWeight = 0
 	for _, creature in available do
-		cumulativeWeight += creature.SpawnWeight
+		cumulativeWeight += AscensionConfig.GetCreatureSpawnWeight(
+			creature.SpawnWeight,
+			creature.Rarity,
+			permanentUpgrades
+		)
 		if roll <= cumulativeWeight then
 			return creature
 		end
@@ -297,7 +306,10 @@ function CreatureService.TrySpawn(player: Player): (boolean, string?)
 		return false, "NoSnapshot"
 	end
 
-	local creature = chooseWeightedCreature(snapshot.UpgradeLevel)
+	local creature = chooseWeightedCreature(
+		snapshot.UpgradeLevel,
+		snapshot.PermanentUpgrades
+	)
 	if not creature then
 		return false, "NoEligibleCreatures"
 	end
@@ -371,11 +383,13 @@ function CreatureService.StartPlayer(
 
 	task.spawn(function()
 		while states[player] == state and player.Parent == Players do
+			local bonuses = PlayerDataService.GetCreatureBonuses(player)
+			local intervalMultiplier = if bonuses then bonuses.IntervalMultiplier else 1
 			task.wait(
 				randomGenerator:NextNumber(
 					GameConstants.CreatureSpawnMinInterval,
 					GameConstants.CreatureSpawnMaxInterval
-				)
+				) * intervalMultiplier
 			)
 
 			if states[player] ~= state or player.Parent ~= Players then

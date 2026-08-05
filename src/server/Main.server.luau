@@ -35,6 +35,9 @@ end
 
 local getState = getOrCreateRemote("RemoteFunction", "GetState") :: RemoteFunction
 local purchaseUpgrade = getOrCreateRemote("RemoteEvent", "PurchaseUpgrade") :: RemoteEvent
+local ascend = getOrCreateRemote("RemoteEvent", "Ascend") :: RemoteEvent
+local buyPermanentUpgrade =
+	getOrCreateRemote("RemoteEvent", "BuyPermanentUpgrade") :: RemoteEvent
 local stateUpdate = getOrCreateRemote("RemoteEvent", "StateUpdate") :: RemoteEvent
 local feedback = getOrCreateRemote("RemoteEvent", "Feedback") :: RemoteEvent
 
@@ -42,6 +45,7 @@ local characterConnections: { [Player]: RBXScriptConnection } = {}
 local initializingPlayers: { [Player]: boolean } = {}
 local leavingPlayers: { [Player]: boolean } = {}
 local resettingPlayers: { [Player]: boolean } = {}
+local criticalOperations: { [Player]: boolean } = {}
 local shuttingDown = false
 
 local function publishState(player: Player, snapshot)
@@ -54,7 +58,12 @@ local function publishState(player: Player, snapshot)
 end
 
 local function collectEnergy(player: Player)
-	if shuttingDown or resettingPlayers[player] or not PlayerDataService.IsLoaded(player) then
+	if
+		shuttingDown
+		or resettingPlayers[player]
+		or criticalOperations[player]
+		or not PlayerDataService.IsLoaded(player)
+	then
 		return
 	end
 
@@ -81,7 +90,12 @@ local function collectEnergy(player: Player)
 end
 
 local function tryPurchase(player: Player, requireTerminalDistance: boolean)
-	if shuttingDown or resettingPlayers[player] or not PlayerDataService.IsLoaded(player) then
+	if
+		shuttingDown
+		or resettingPlayers[player]
+		or criticalOperations[player]
+		or not PlayerDataService.IsLoaded(player)
+	then
 		return
 	end
 
@@ -242,6 +256,7 @@ local function resetPlayerProfileForStudio(player: Player): (boolean, string?)
 		or shuttingDown
 		or leavingPlayers[player]
 		or resettingPlayers[player]
+		or criticalOperations[player]
 		or player.Parent ~= Players
 		or not PlayerDataService.IsLoaded(player)
 	then
@@ -310,9 +325,170 @@ if RunService:IsStudio() then
 	resetProfile.Parent = script
 end
 
+local function restorePlanetAfterCriticalFailure(player: Player)
+	if player.Parent ~= Players or leavingPlayers[player] or shuttingDown then
+		return
+	end
+
+	local restoreSuccess, restoreError = pcall(function()
+		buildPlayerPlanet(player)
+		startPlayerCreatures(player)
+	end)
+	if not restoreSuccess then
+		warn(
+			string.format(
+				"[Ascension] Failed to restore planet for %s: %s",
+				player.Name,
+				tostring(restoreError)
+			)
+		)
+	end
+end
+
+local function tryAscend(player: Player)
+	if
+		shuttingDown
+		or leavingPlayers[player]
+		or resettingPlayers[player]
+		or criticalOperations[player]
+		or not PlayerDataService.IsLoaded(player)
+	then
+		return
+	end
+	if not RateLimiter.Allow(player.UserId, "Ascend", 1) then
+		return
+	end
+
+	local preview = PlayerDataService.GetSnapshot(player)
+	if not preview or not preview.CanAscend then
+		feedback:FireClient(player, {
+			Kind = "Notice",
+			Message = "Reach upgrade 20 before Ascending",
+		})
+		return
+	end
+
+	criticalOperations[player] = true
+	CreatureService.StopPlayer(player)
+	PlanetService.Destroy(player)
+
+	local prepared, prepareError, reward, transaction =
+		PlayerDataService.BeginAscension(player)
+	if not prepared or not transaction then
+		criticalOperations[player] = nil
+		restorePlanetAfterCriticalFailure(player)
+		warn(string.format("[Ascension] Preparation failed for %s: %s", player.Name, tostring(prepareError)))
+		return
+	end
+
+	local saved, saveError =
+		DataPersistenceService.SavePlayer(player, false, "Ascension", true)
+	if not saved then
+		PlayerDataService.RollbackCriticalOperation(player, transaction)
+		criticalOperations[player] = nil
+		restorePlanetAfterCriticalFailure(player)
+		if player.Parent == Players then
+			feedback:FireClient(player, {
+				Kind = "Notice",
+				Message = "Ascension was not saved. Nothing changed.",
+			})
+		end
+		warn(string.format("[Ascension] Save failed for %s: %s", player.Name, tostring(saveError)))
+		return
+	end
+
+	PlayerDataService.CompleteCriticalOperation(player)
+	criticalOperations[player] = nil
+	if player.Parent ~= Players or leavingPlayers[player] or shuttingDown then
+		return
+	end
+
+	local rebuildSuccess, rebuildError = pcall(function()
+		buildPlayerPlanet(player)
+		startPlayerCreatures(player)
+	end)
+	if not rebuildSuccess then
+		warn(string.format("[Ascension] Planet rebuild failed for %s: %s", player.Name, tostring(rebuildError)))
+	end
+
+	feedback:FireClient(player, {
+		Kind = "Ascension",
+		Reward = reward,
+	})
+end
+
+local function tryBuyPermanentUpgrade(player: Player, upgradeId: any)
+	if
+		shuttingDown
+		or leavingPlayers[player]
+		or resettingPlayers[player]
+		or criticalOperations[player]
+		or not PlayerDataService.IsLoaded(player)
+		or type(upgradeId) ~= "string"
+	then
+		return
+	end
+	if not RateLimiter.Allow(player.UserId, "BuyPermanentUpgrade", 0.5) then
+		return
+	end
+
+	criticalOperations[player] = true
+	local prepared, reason, upgrade, cost, transaction =
+		PlayerDataService.BeginPermanentUpgradePurchase(player, upgradeId)
+	if not prepared or not transaction then
+		criticalOperations[player] = nil
+		local message = if reason == "NotEnoughStardust"
+			then "Not enough Stardust"
+			elseif reason == "MaxLevel"
+			then "Permanent upgrade is already MAX"
+			else "Permanent upgrade unavailable"
+		feedback:FireClient(player, {
+			Kind = "Notice",
+			Message = message,
+		})
+		return
+	end
+
+	local saved, saveError =
+		DataPersistenceService.SavePlayer(player, false, "PermanentUpgrade", true)
+	if not saved then
+		PlayerDataService.RollbackCriticalOperation(player, transaction)
+		criticalOperations[player] = nil
+		if player.Parent == Players then
+			feedback:FireClient(player, {
+				Kind = "Notice",
+				Message = "Purchase was not saved. Stardust was restored.",
+			})
+		end
+		warn(
+			string.format(
+				"[Ascension] Permanent upgrade save failed for %s: %s",
+				player.Name,
+				tostring(saveError)
+			)
+		)
+		return
+	end
+
+	PlayerDataService.CompleteCriticalOperation(player)
+	criticalOperations[player] = nil
+	if player.Parent ~= Players or leavingPlayers[player] or shuttingDown then
+		return
+	end
+	local snapshot = PlayerDataService.GetSnapshot(player)
+	publishState(player, snapshot)
+	feedback:FireClient(player, {
+		Kind = "PermanentUpgrade",
+		Name = upgrade.Name,
+		Level = snapshot.PermanentUpgrades[upgrade.Id],
+		Cost = cost,
+	})
+end
+
 local function removePlayer(player: Player)
 	leavingPlayers[player] = true
 	resettingPlayers[player] = nil
+	criticalOperations[player] = nil
 
 	while initializingPlayers[player] do
 		task.wait(0.1)
@@ -358,6 +534,9 @@ purchaseUpgrade.OnServerEvent:Connect(function(player)
 	tryPurchase(player, false)
 end)
 
+ascend.OnServerEvent:Connect(tryAscend)
+buyPermanentUpgrade.OnServerEvent:Connect(tryBuyPermanentUpgrade)
+
 Players.PlayerAdded:Connect(initializePlayer)
 Players.PlayerRemoving:Connect(removePlayer)
 
@@ -371,7 +550,12 @@ task.spawn(function()
 
 		for _, player in Players:GetPlayers() do
 			local stats = PlayerDataService.GetStats(player)
-			if not resettingPlayers[player] and stats and stats.EnergyPerSecond > 0 then
+			if
+				not resettingPlayers[player]
+				and not criticalOperations[player]
+				and stats
+				and stats.EnergyPerSecond > 0
+			then
 				local snapshot = PlayerDataService.AddEnergy(player, stats.EnergyPerSecond)
 				publishState(player, snapshot)
 			end

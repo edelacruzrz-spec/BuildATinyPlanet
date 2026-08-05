@@ -89,7 +89,9 @@ end
 function UIController.new()
 	local self = setmetatable({}, UIController)
 	self.CanPurchase = false
+	self.CanAscend = false
 	self.PurchaseHandler = nil
+	self.AscendHandler = nil
 
 	local playerGui = player:WaitForChild("PlayerGui")
 	local existing = playerGui:FindFirstChild("TinyPlanetUI")
@@ -267,7 +269,9 @@ function UIController.new()
 	addTextConstraint(purchaseButton, 11, 15)
 
 	purchaseButton.Activated:Connect(function()
-		if self.CanPurchase and self.PurchaseHandler then
+		if self.CanAscend and self.AscendHandler then
+			self.AscendHandler()
+		elseif self.CanPurchase and self.PurchaseHandler then
 			self.PurchaseHandler()
 		end
 	end)
@@ -337,6 +341,10 @@ function UIController:SetPurchaseHandler(handler)
 	self.PurchaseHandler = handler
 end
 
+function UIController:SetAscendHandler(handler)
+	self.AscendHandler = handler
+end
+
 function UIController:Update(snapshot)
 	self.EnergyValue.Text = formatEnergy(snapshot.Energy)
 	self.PerSecondValue.Text = formatEnergy(snapshot.EnergyPerSecond)
@@ -351,15 +359,17 @@ function UIController:Update(snapshot)
 
 	if snapshot.IsComplete then
 		self.CanPurchase = false
-		self.NextName.Text = "Current Frontier Reached"
-		self.NextCost.Text = "20 / 20"
-		self.NextCost.TextColor3 = COLORS.Energy
-		self.PurchaseButton.Active = false
+		self.CanAscend = snapshot.CanAscend == true
+		self.NextName.Text = "Ascension Ready"
+		self.NextCost.Text = string.format("+%d ✦", snapshot.AscensionReward or 1)
+		self.NextCost.TextColor3 = Color3.fromRGB(225, 126, 255)
+		self.PurchaseButton.Active = self.CanAscend
 		self.PurchaseButton.BackgroundColor3 = COLORS.Complete
-		self.PurchaseButton.Text = "MORE WORLDS COMING SOON"
+		self.PurchaseButton.Text = "ASCEND"
 		return
 	end
 
+	self.CanAscend = false
 	local nextUpgrade = snapshot.NextUpgrade
 	self.NextName.Text = nextUpgrade.Name
 	self.NextCost.Text = string.format("%s E", formatEnergy(nextUpgrade.Cost))
