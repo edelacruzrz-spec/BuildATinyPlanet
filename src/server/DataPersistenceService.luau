@@ -6,6 +6,7 @@ local RunService = game:GetService("RunService")
 local AscensionConfig = require(ReplicatedStorage:WaitForChild("AscensionConfig"))
 local CreatureConfig = require(ReplicatedStorage:WaitForChild("CreatureConfig"))
 local GameConstants = require(ReplicatedStorage:WaitForChild("GameConstants"))
+local QuestConfig = require(ReplicatedStorage:WaitForChild("QuestConfig"))
 local UpgradeConfig = require(ReplicatedStorage:WaitForChild("UpgradeConfig"))
 local PlayerDataService = require(script.Parent:WaitForChild("PlayerDataService"))
 
@@ -38,16 +39,32 @@ local function countDiscoveredCreatures(discoveredCreatures: { [string]: boolean
 	return count
 end
 
-local function getDefaultState(): PlayerDataService.PlayerState
-	return {
+local function getDefaultState(userId: number, utcDay: number): PlayerDataService.PlayerState
+	local state: PlayerDataService.PlayerState = {
 		Energy = GameConstants.InitialState.Energy,
 		UpgradeLevel = GameConstants.InitialState.UpgradeLevel,
 		TotalEnergyEarned = GameConstants.InitialState.TotalEnergyEarned,
 		DiscoveredCreatures = {},
 		Stardust = GameConstants.InitialState.Stardust,
 		AscensionCount = GameConstants.InitialState.AscensionCount,
+		HighestUpgradeLevelReached =
+			GameConstants.InitialState.HighestUpgradeLevelReached,
 		PermanentUpgrades = AscensionConfig.GetDefaultPermanentUpgrades(),
+		DailyQuestDay = utcDay,
+		DailyQuests = {},
+		DailyQuestProgress = {},
+		DailyQuestClaimed = {},
+		CompletedGoals = {},
+		ClaimedGoals = {},
 	}
+	state.DailyQuests =
+		QuestConfig.GenerateDailyQuestIds(state, userId, utcDay)
+	for slot, questId in state.DailyQuests do
+		state.DailyQuestProgress[slot] =
+			QuestConfig.GetInitialDailyProgress(questId, state)
+		state.DailyQuestClaimed[slot] = false
+	end
+	return state
 end
 
 local function sanitizeNonNegativeInteger(value: any, defaultValue: number, maximum: number): (number, boolean)
@@ -61,6 +78,7 @@ end
 
 local function migrateStoredData(rawData: any): (any, string?, boolean)
 	local rawSchemaVersion = rawData.SchemaVersion
+	local wasMigrated = false
 
 	if rawSchemaVersion == nil or rawSchemaVersion == 1 then
 		rawData = {
@@ -71,6 +89,7 @@ local function migrateStoredData(rawData: any): (any, string?, boolean)
 			DiscoveredCreatures = {},
 		}
 		rawSchemaVersion = 2
+		wasMigrated = true
 	end
 
 	if
@@ -86,7 +105,7 @@ local function migrateStoredData(rawData: any): (any, string?, boolean)
 	end
 
 	if rawSchemaVersion == 2 then
-		return {
+		rawData = {
 			SchemaVersion = 3,
 			Energy = rawData.Energy,
 			UpgradeLevel = rawData.UpgradeLevel,
@@ -95,11 +114,43 @@ local function migrateStoredData(rawData: any): (any, string?, boolean)
 			Stardust = 0,
 			AscensionCount = 0,
 			PermanentUpgrades = AscensionConfig.GetDefaultPermanentUpgrades(),
-		}, nil, true
+		}
+		rawSchemaVersion = 3
+		wasMigrated = true
 	end
 
 	if rawSchemaVersion == 3 then
-		return rawData, nil, false
+		local ascensionCount = if type(rawData.AscensionCount) == "number"
+			then rawData.AscensionCount
+			else 0
+		local upgradeLevel = if type(rawData.UpgradeLevel) == "number"
+			then rawData.UpgradeLevel
+			else 0
+		rawData = {
+			SchemaVersion = 4,
+			Energy = rawData.Energy,
+			UpgradeLevel = rawData.UpgradeLevel,
+			TotalEnergyEarned = rawData.TotalEnergyEarned,
+			DiscoveredCreatures = rawData.DiscoveredCreatures,
+			Stardust = rawData.Stardust,
+			AscensionCount = rawData.AscensionCount,
+			PermanentUpgrades = rawData.PermanentUpgrades,
+			HighestUpgradeLevelReached = if ascensionCount > 0
+				then UpgradeConfig.GetCount()
+				else upgradeLevel,
+			DailyQuestDay = 0,
+			DailyQuests = {},
+			DailyQuestProgress = {},
+			DailyQuestClaimed = {},
+			CompletedGoals = {},
+			ClaimedGoals = {},
+		}
+		rawSchemaVersion = 4
+		wasMigrated = true
+	end
+
+	if rawSchemaVersion == 4 then
+		return rawData, nil, wasMigrated
 	end
 
 	return nil, "Stored schema cannot be migrated by this server", false
@@ -146,9 +197,64 @@ local function sanitizeDiscoveredCreatures(rawCollection: any): ({ [string]: boo
 	return sanitized, changed
 end
 
-local function sanitizeStoredData(rawData: any): (PlayerDataService.PlayerState?, string?, boolean)
+local function sanitizeIdSet(rawSet: any, getDefinition): ({ [string]: boolean }, boolean)
+	if type(rawSet) ~= "table" then
+		return {}, true
+	end
+
+	local sanitized = {}
+	local changed = false
+	for id, value in rawSet do
+		if type(id) == "string" and value == true and getDefinition(id) then
+			sanitized[id] = true
+		else
+			changed = true
+		end
+	end
+	return sanitized, changed
+end
+
+local function hasOnlyArraySlots(rawArray: any, maximumSlot: number): boolean
+	if type(rawArray) ~= "table" then
+		return false
+	end
+	for key in rawArray do
+		if
+			type(key) ~= "number"
+			or key ~= math.floor(key)
+			or key < 1
+			or key > maximumSlot
+		then
+			return false
+		end
+	end
+	return true
+end
+
+local function initializeDailyState(
+	state: PlayerDataService.PlayerState,
+	userId: number,
+	utcDay: number
+)
+	state.DailyQuestDay = utcDay
+	state.DailyQuests =
+		QuestConfig.GenerateDailyQuestIds(state, userId, utcDay)
+	state.DailyQuestProgress = {}
+	state.DailyQuestClaimed = {}
+	for slot, questId in state.DailyQuests do
+		state.DailyQuestProgress[slot] =
+			QuestConfig.GetInitialDailyProgress(questId, state)
+		state.DailyQuestClaimed[slot] = false
+	end
+end
+
+local function sanitizeStoredData(
+	rawData: any,
+	userId: number,
+	currentUtcDay: number
+): (PlayerDataService.PlayerState?, string?, boolean)
 	if rawData == nil then
-		return getDefaultState(), nil, false
+		return getDefaultState(userId, currentUtcDay), nil, false
 	end
 
 	if type(rawData) ~= "table" then
@@ -189,21 +295,125 @@ local function sanitizeStoredData(rawData: any): (PlayerDataService.PlayerState?
 	)
 	local permanentUpgrades, permanentChanged =
 		sanitizePermanentUpgrades(migratedData.PermanentUpgrades)
+	local highestUpgradeLevel, highestChanged = sanitizeNonNegativeInteger(
+		migratedData.HighestUpgradeLevelReached,
+		upgradeLevel,
+		UpgradeConfig.GetCount()
+	)
+	local inferredHighest = if ascensionCount > 0
+		then UpgradeConfig.GetCount()
+		else upgradeLevel
+	if highestUpgradeLevel < inferredHighest then
+		highestUpgradeLevel = inferredHighest
+		highestChanged = true
+	end
 
 	if totalEnergyEarned < energy then
 		totalEnergyEarned = energy
 		totalChanged = true
 	end
 
-	return {
+	local completedGoals, completedChanged =
+		sanitizeIdSet(migratedData.CompletedGoals, QuestConfig.GetGoal)
+	local claimedGoals, claimedChanged =
+		sanitizeIdSet(migratedData.ClaimedGoals, QuestConfig.GetGoal)
+
+	local state: PlayerDataService.PlayerState = {
 		Energy = energy,
 		UpgradeLevel = upgradeLevel,
 		TotalEnergyEarned = totalEnergyEarned,
 		DiscoveredCreatures = discoveredCreatures,
 		Stardust = stardust,
 		AscensionCount = ascensionCount,
+		HighestUpgradeLevelReached = highestUpgradeLevel,
 		PermanentUpgrades = permanentUpgrades,
-	},
+		DailyQuestDay = 0,
+		DailyQuests = {},
+		DailyQuestProgress = {},
+		DailyQuestClaimed = {},
+		CompletedGoals = completedGoals,
+		ClaimedGoals = claimedGoals,
+	}
+
+	for _, goal in QuestConfig.GetGoals() do
+		if claimedGoals[goal.Id] and not completedGoals[goal.Id] then
+			completedGoals[goal.Id] = true
+			completedChanged = true
+		end
+		if
+			QuestConfig.GetGoalProgress(goal, state) >= goal.Target
+			and not completedGoals[goal.Id]
+		then
+			completedGoals[goal.Id] = true
+			completedChanged = true
+		end
+	end
+
+	local dailyQuestDay, dayChanged = sanitizeNonNegativeInteger(
+		migratedData.DailyQuestDay,
+		0,
+		GameConstants.MaxPersistentInteger
+	)
+	local dailyChanged = dayChanged
+	local validDailyState = dailyQuestDay == currentUtcDay
+		and hasOnlyArraySlots(
+			migratedData.DailyQuests,
+			QuestConfig.DailyQuestCount
+		)
+		and hasOnlyArraySlots(
+			migratedData.DailyQuestProgress,
+			QuestConfig.DailyQuestCount
+		)
+		and hasOnlyArraySlots(
+			migratedData.DailyQuestClaimed,
+			QuestConfig.DailyQuestCount
+		)
+
+	local seenQuestIds = {}
+	if validDailyState then
+		for slot = 1, QuestConfig.DailyQuestCount do
+			local questId = migratedData.DailyQuests[slot]
+			local quest = if type(questId) == "string"
+				then QuestConfig.GetDailyQuest(questId)
+				else nil
+			if not quest or seenQuestIds[questId] then
+				validDailyState = false
+				break
+			end
+			seenQuestIds[questId] = true
+		end
+	end
+
+	if validDailyState then
+		state.DailyQuestDay = dailyQuestDay
+		for slot = 1, QuestConfig.DailyQuestCount do
+			local questId = migratedData.DailyQuests[slot]
+			local quest = QuestConfig.GetDailyQuest(questId)
+			local progress, progressChanged = sanitizeNonNegativeInteger(
+				migratedData.DailyQuestProgress[slot],
+				0,
+				quest.Target
+			)
+			local claimed = migratedData.DailyQuestClaimed[slot] == true
+			if type(migratedData.DailyQuestClaimed[slot]) ~= "boolean" then
+				dailyChanged = true
+			end
+			if claimed and progress < quest.Target then
+				progress = quest.Target
+				progressChanged = true
+			end
+
+			state.DailyQuests[slot] = questId
+			state.DailyQuestProgress[slot] = progress
+			state.DailyQuestClaimed[slot] = claimed
+			dailyChanged = dailyChanged or progressChanged
+		end
+	else
+		initializeDailyState(state, userId, currentUtcDay)
+		dailyChanged = true
+	end
+
+	return state,
 		nil,
 		energyChanged
 			or levelChanged
@@ -212,6 +422,10 @@ local function sanitizeStoredData(rawData: any): (PlayerDataService.PlayerState?
 			or stardustChanged
 			or ascensionChanged
 			or permanentChanged
+			or highestChanged
+			or completedChanged
+			or claimedChanged
+			or dailyChanged
 			or wasMigrated
 end
 
@@ -266,7 +480,14 @@ local function makeStoredRecord(
 		DiscoveredCreatures = discoveredCreatures,
 		Stardust = state.Stardust,
 		AscensionCount = state.AscensionCount,
+		HighestUpgradeLevelReached = state.HighestUpgradeLevelReached,
 		PermanentUpgrades = table.clone(state.PermanentUpgrades),
+		DailyQuestDay = state.DailyQuestDay,
+		DailyQuests = table.clone(state.DailyQuests),
+		DailyQuestProgress = table.clone(state.DailyQuestProgress),
+		DailyQuestClaimed = table.clone(state.DailyQuestClaimed),
+		CompletedGoals = table.clone(state.CompletedGoals),
+		ClaimedGoals = table.clone(state.ClaimedGoals),
 		UpdatedAt = now,
 	}
 
@@ -385,7 +606,11 @@ function DataPersistenceService.LoadPlayer(player: Player): (boolean, string?)
 				end
 				recoveredStudioSession = hasForeignSession and isStudioSession
 
-				local state, validationError, wasSanitized = sanitizeStoredData(currentValue)
+				local state, validationError, wasSanitized = sanitizeStoredData(
+					currentValue,
+					player.UserId,
+					QuestConfig.GetCurrentUtcDay(now)
+				)
 				if not state then
 					transformOutcome = validationError or "InvalidStoredData"
 					return nil
@@ -715,7 +940,14 @@ function DataPersistenceService.ResetPlayerProfileForStudio(player: Player)
 		local transformAccepted = false
 		local sessionLost = false
 		local now = os.time()
-		local resetRecord = makeStoredRecord(getDefaultState(), true, now)
+		local resetRecord = makeStoredRecord(
+			getDefaultState(
+				player.UserId,
+				QuestConfig.GetCurrentUtcDay(now)
+			),
+			true,
+			now
+		)
 
 		local success, result = pcall(function()
 			return playerDataStore:UpdateAsync(key, function(currentValue)
@@ -737,7 +969,10 @@ function DataPersistenceService.ResetPlayerProfileForStudio(player: Player)
 		end)
 
 		if success and transformAccepted and result ~= nil then
-			local snapshot = PlayerDataService.ResetProfileForStudio(player)
+			local snapshot = PlayerDataService.ResetProfileForStudio(
+				player,
+				resetRecord.DailyQuestDay
+			)
 			saveInFlight[player] = nil
 
 			if not snapshot then
@@ -747,7 +982,7 @@ function DataPersistenceService.ResetPlayerProfileForStudio(player: Player)
 
 			print(
 				string.format(
-					"[DataPersistence] Reset %s (SchemaVersion=%d, Energy=0, UpgradeLevel=0, TotalEnergyEarned=0, Discoveries=0, Stardust=0, Ascensions=0)",
+					"[DataPersistence] Reset %s (SchemaVersion=%d, Energy=0, UpgradeLevel=0, TotalEnergyEarned=0, Discoveries=0, Stardust=0, Ascensions=0, Goals=0)",
 					player.Name,
 					GameConstants.DataSchemaVersion
 				)

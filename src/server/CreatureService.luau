@@ -23,7 +23,7 @@ type ActiveCreature = {
 
 type PlayerCreatureState = {
 	Active: { [Model]: ActiveCreature },
-	OnDiscovered: (Player, any, boolean) -> (),
+	OnDiscovered: (Player, any, boolean, any?) -> (),
 }
 
 local states: { [Player]: PlayerCreatureState } = {}
@@ -217,7 +217,8 @@ local function handleDiscovery(
 		return
 	end
 
-	local isNew, discoveryError = PlayerDataService.DiscoverCreature(owner, activeCreature.Creature.Id)
+	local isNew, discoveryError, progressChanges =
+		PlayerDataService.DiscoverCreature(owner, activeCreature.Creature.Id)
 	if discoveryError ~= nil and discoveryError ~= "AlreadyDiscovered" then
 		return
 	end
@@ -226,7 +227,8 @@ local function handleDiscovery(
 		state.OnDiscovered,
 		owner,
 		activeCreature.Creature,
-		isNew
+		isNew,
+		progressChanges
 	)
 	if not callbackSuccess then
 		warn(
@@ -371,7 +373,7 @@ end
 
 function CreatureService.StartPlayer(
 	player: Player,
-	onDiscovered: (Player, any, boolean) -> ()
+	onDiscovered: (Player, any, boolean, any?) -> ()
 )
 	CreatureService.StopPlayer(player)
 

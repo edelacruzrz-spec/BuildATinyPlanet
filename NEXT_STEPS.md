@@ -24,9 +24,9 @@ Dieciséis criaturas, rareza, spawning y descubrimiento autoritativos, colecció
 
 Reinicio voluntario al nivel 20, Stardust persistente, cuatro mejoras permanentes y migración segura a Schema 3.
 
-## Etapa 6 — Contenido renovable
+## Etapa 6 — Quests y objetivos de regreso — COMPLETA
 
-Incorporar objetivos rotativos, recompensas de regreso y razones sostenibles para volver.
+Tres Daily Missions con reset UTC, ocho Long-Term Goals, claims autoritativos y migración segura a Schema 4.
 
 ## Etapa 7 — Sistemas sociales
 

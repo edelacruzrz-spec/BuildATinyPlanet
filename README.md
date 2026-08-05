@@ -1,6 +1,6 @@
-# Build A Tiny Planet — Etapas 1–5
+# Build A Tiny Planet — Etapas 1–6
 
-Juego incremental multijugador administrado con Rojo, con persistencia segura, 20 upgrades divididos en cuatro biomas, 16 criaturas coleccionables y Ascension con progreso permanente.
+Juego incremental multijugador administrado con Rojo, con persistencia segura, 20 upgrades divididos en cuatro biomas, 16 criaturas coleccionables, Ascension y objetivos diarios/permanentes.
 
 Cada jugador recibe un planeta independiente. El mismo planeta evoluciona visualmente desde un mundo árido hasta un mundo tecnológico, donde aparecen criaturas que el propietario puede descubrir.
 
@@ -44,6 +44,7 @@ Los hitos ocurren al comprar los niveles 5, 10 y 15. El bioma actual se deriva d
 - `UpgradeConfig.luau`: configuración completa de progresión y biomas.
 - `CreatureConfig.luau`: catálogo de 16 criaturas, rarezas, desbloqueos y pesos.
 - `AscensionConfig.luau`: recompensa de Ascension, costos y efectos de las cuatro mejoras permanentes.
+- `QuestConfig.luau`: catálogo, recompensas, elegibilidad y selección de Daily Missions y Long-Term Goals.
 
 ### `src/server`
 
@@ -62,6 +63,7 @@ Los hitos ocurren al comprar los niveles 5, 10 y 15. El bioma actual se deriva d
 - `UIController.luau`: paneles compactos de Energy, bioma y siguiente upgrade.
 - `CollectionController.luau`: ventana responsive de colección agrupada por bioma.
 - `AscensionController.luau`: confirmación de Ascension y tienda responsive de mejoras cósmicas.
+- `QuestController.luau`: ventana responsive con tres misiones diarias y ocho objetivos permanentes.
 - `FeedbackController.luau`: feedback breve de Energy, upgrades, biomas y descubrimientos.
 - `TEMP_StudioEnergyTest.client.luau`: teclas temporales `T`, `Y` y `R`, sólo en Studio.
 
@@ -102,6 +104,25 @@ Después de la primera Ascension aparece `COSMIC UPGRADES`, junto a `COLLECTION`
 | Rare Signal | +10% al peso de Rare y Legendary |
 
 Los efectos son derivados y autoritativos en servidor; no se guardan estadísticas finales ni se aceptan multiplicadores del cliente.
+
+## Daily Missions y Long-Term Goals
+
+Cada jugador recibe tres Daily Missions distintas. Se seleccionan en servidor desde `QuestConfig.luau`, filtrando por progreso, Ascensions, criaturas restantes y disponibilidad real de Stardust.
+
+El progreso usa acciones normales del juego:
+
+- ganar Energy;
+- comprar upgrades;
+- descubrir criaturas nuevas;
+- alcanzar niveles de bioma;
+- completar Ascension;
+- gastar Stardust realmente en Cosmic Upgrades.
+
+Al completar una misión aparece `READY TO CLAIM`. La recompensa no se entrega automáticamente: el jugador debe abrir `QUESTS` y pulsar `CLAIM`. El servidor vuelve a validar el slot, progreso y estado claimed, y guarda inmediatamente mediante `UpdateAsync`.
+
+Las misiones se renuevan al cambiar el día UTC. La selección es determinista por jugador y día, se guarda durante la carga y un único scheduler del servidor actualiza a los jugadores que permanezcan conectados durante el cambio UTC.
+
+Los ocho Long-Term Goals no se reinician. Sus recompensas también requieren claim manual y sólo pueden obtenerse una vez. `HighestUpgradeLevelReached` conserva el nivel histórico aunque una Ascension reinicie `UpgradeLevel`.
 
 ## Visuales de los biomas
 
@@ -174,7 +195,7 @@ Schema:
 
 ```luau
 {
-	SchemaVersion = 3,
+	SchemaVersion = 4,
 	Energy = 0,
 	UpgradeLevel = 0,
 	TotalEnergyEarned = 0,
@@ -183,16 +204,25 @@ Schema:
 	},
 	Stardust = 0,
 	AscensionCount = 0,
+	HighestUpgradeLevelReached = 0,
 	PermanentUpgrades = {
 		CosmicEfficiency = 0,
 		CoreResonance = 0,
 		CreatureMagnetism = 0,
 		RareSignal = 0,
 	},
+	DailyQuestDay = 0,
+	DailyQuests = {},
+	DailyQuestProgress = {},
+	DailyQuestClaimed = {},
+	CompletedGoals = {},
+	ClaimedGoals = {},
 }
 ```
 
-La migración explícita de Schema 1 a Schema 2 conserva `Energy`, `UpgradeLevel` y `TotalEnergyEarned`, y añade una colección vacía. La migración Schema 2 a Schema 3 conserva esos tres valores y `DiscoveredCreatures`, y añade Stardust, AscensionCount y las cuatro mejoras permanentes en cero. Volver a cargar Schema 3 no repite la migración.
+La migración explícita de Schema 1 a Schema 2 conserva `Energy`, `UpgradeLevel` y `TotalEnergyEarned`, y añade una colección vacía. Schema 2 a Schema 3 añade Ascension. Schema 3 a Schema 4 conserva absolutamente todos los campos anteriores y añade quests/goals.
+
+Para perfiles Schema 3, `HighestUpgradeLevelReached` empieza en el nivel actual. Si `AscensionCount > 0`, se infiere de forma segura nivel 20 porque completar una Ascension ya requería ese nivel. Las criaturas y AscensionCount permiten reconocer goals históricos sin inventar datos.
 
 Los IDs de criaturas se validan contra `CreatureConfig`. Las mejoras permanentes se validan contra `AscensionConfig`, sus niveles se limitan entre 0 y 5 y las claves desconocidas se descartan.
 
@@ -211,7 +241,7 @@ La experiencia debe estar publicada:
 
 Studio comparte el DataStore de la experiencia publicada. No hagas pruebas destructivas en una experiencia pública activa.
 
-## Probar biomas, criaturas y Ascension
+## Probar quests, criaturas y Ascension
 
 1. Ejecuta `rojo serve default.project.json`.
 2. Conecta el plugin Rojo.
@@ -221,14 +251,15 @@ Studio comparte el DataStore de la experiencia publicada. No hagas pruebas destr
 6. Pulsa `T` una vez para recibir 3,000,000,000 Energy desde el servidor.
 7. Compra los upgrades en orden.
 8. Observa las transiciones al comprar los niveles 5, 10 y 15.
-9. En nivel 20 comprueba que el panel cambie a `ASCEND`.
-10. Abre Ascension, revisa recompensa, `RESET` y `KEEP`; pulsa `ASCEND` y después `ARE YOU SURE?`.
-11. Confirma que aparece el feedback de Stardust sólo después del guardado y que el planeta vuelve a nivel 0.
-12. Confirma que Energy y upgrades están en cero, pero TotalEnergyEarned y la colección siguen intactos.
-13. Abre `COSMIC UPGRADES`, compra una mejora y comprueba que Stardust y nivel cambian inmediatamente.
-14. Pulsa `Y` para solicitar una criatura elegible; acércate y usa `E` o el prompt táctil.
-15. Pulsa **Stop** y confirma el mensaje de guardado.
-16. Pulsa **Play** otra vez y comprueba que Stardust, AscensionCount, mejoras permanentes y colección se restauran.
+9. Abre `QUESTS` y comprueba que existen exactamente tres Daily Missions y ocho Long-Term Goals.
+10. Compra upgrades y observa el progreso de `BuyUpgrades` y `ReachUpgradeLevel`.
+11. Pulsa `Y`, descubre una criatura y comprueba `DiscoverCreatures`.
+12. Reclama una misión completa; confirma `CLAIMED`, la recompensa y el guardado en Output.
+13. En nivel 20 abre Ascension y pulsa `ASCEND` → `ARE YOU SURE?`.
+14. Confirma progreso de `Ascend`, planeta nivel 0 y colección intacta.
+15. Compra un Cosmic Upgrade y comprueba `SpendStardust` si esa misión está activa.
+16. Reclama un Long-Term Goal disponible.
+17. Pulsa **Stop → Play** y comprueba misiones, progreso, claims y goals.
 
 ## Modo temporal de pruebas
 
@@ -240,6 +271,7 @@ En Studio, `T` concede 3,000,000,000 Energy, `Y` solicita un intento inmediato d
 - La criatura de prueba la decide el servidor con disponibilidad, pesos y límite normales.
 - El cliente no envía un ID ni una rareza.
 - `R` también reinicia Stardust, AscensionCount y las cuatro mejoras permanentes.
+- `R` reinicia también HighestUpgradeLevelReached, quests y goals, y genera tres misiones del día UTC actual.
 - Ambos scripts terminan inmediatamente cuando `RunService:IsStudio()` es falso.
 
 Elimina juntos los dos archivos `TEMP_StudioEnergyTest` cuando termine el balance.
@@ -254,3 +286,4 @@ Elimina juntos los dos archivos `TEMP_StudioEnergyTest` cuando termine el balanc
 - Las criaturas usan trayectos rectos cortos; no emplean pathfinding.
 - Criaturas activas y timers se reinician al salir, intencionalmente.
 - Los bonus de Energy se redondean hacia abajo al entero final.
+- La rotación diaria ocurre a las 00:00 UTC, no a medianoche local.

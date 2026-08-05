@@ -3,6 +3,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local GameConstants = require(ReplicatedStorage:WaitForChild("GameConstants"))
+local QuestConfig = require(ReplicatedStorage:WaitForChild("QuestConfig"))
 local UpgradeConfig = require(ReplicatedStorage:WaitForChild("UpgradeConfig"))
 local CreatureService = require(script.Parent:WaitForChild("CreatureService"))
 local DataPersistenceService = require(script.Parent:WaitForChild("DataPersistenceService"))
@@ -38,6 +39,9 @@ local purchaseUpgrade = getOrCreateRemote("RemoteEvent", "PurchaseUpgrade") :: R
 local ascend = getOrCreateRemote("RemoteEvent", "Ascend") :: RemoteEvent
 local buyPermanentUpgrade =
 	getOrCreateRemote("RemoteEvent", "BuyPermanentUpgrade") :: RemoteEvent
+local claimDailyQuest =
+	getOrCreateRemote("RemoteEvent", "ClaimDailyQuest") :: RemoteEvent
+local claimGoal = getOrCreateRemote("RemoteEvent", "ClaimGoal") :: RemoteEvent
 local stateUpdate = getOrCreateRemote("RemoteEvent", "StateUpdate") :: RemoteEvent
 local feedback = getOrCreateRemote("RemoteEvent", "Feedback") :: RemoteEvent
 
@@ -55,6 +59,30 @@ local function publishState(player: Player, snapshot)
 
 	PlanetService.UpdateUpgradeTerminal(player, snapshot)
 	stateUpdate:FireClient(player, snapshot)
+end
+
+local function publishProgressFeedback(player: Player, progressChanges)
+	if not progressChanges or player.Parent ~= Players then
+		return
+	end
+	if progressChanges.DailyCompleted then
+		task.delay(0.3, function()
+			if player.Parent == Players then
+				feedback:FireClient(player, {
+					Kind = "QuestComplete",
+				})
+			end
+		end)
+	end
+	if progressChanges.GoalCompleted then
+		task.delay(if progressChanges.DailyCompleted then 0.85 else 0.3, function()
+			if player.Parent == Players then
+				feedback:FireClient(player, {
+					Kind = "GoalComplete",
+				})
+			end
+		end)
+	end
 end
 
 local function collectEnergy(player: Player)
@@ -81,8 +109,10 @@ local function collectEnergy(player: Player)
 	end
 
 	local reward = stats.EnergyPerInteraction
-	local snapshot = PlayerDataService.AddEnergy(player, reward)
+	local snapshot, progressChanges =
+		PlayerDataService.AddEnergy(player, reward)
 	publishState(player, snapshot)
+	publishProgressFeedback(player, progressChanges)
 	feedback:FireClient(player, {
 		Kind = "Energy",
 		Amount = reward,
@@ -107,7 +137,8 @@ local function tryPurchase(player: Player, requireTerminalDistance: boolean)
 		return
 	end
 
-	local success, reason, upgrade, snapshot = PlayerDataService.TryPurchaseNext(player)
+	local success, reason, upgrade, snapshot, progressChanges =
+		PlayerDataService.TryPurchaseNext(player)
 	if not success then
 		publishState(player, snapshot)
 
@@ -128,6 +159,7 @@ local function tryPurchase(player: Player, requireTerminalDistance: boolean)
 	end
 
 	publishState(player, snapshot)
+	publishProgressFeedback(player, progressChanges)
 	local unlockedBiome = UpgradeConfig.GetBiomeUnlockedAtLevel(upgrade.Level)
 	feedback:FireClient(player, {
 		Kind = "Upgrade",
@@ -178,13 +210,19 @@ local function buildPlayerPlanet(player: Player)
 end
 
 local function startPlayerCreatures(player: Player)
-	CreatureService.StartPlayer(player, function(discoveringPlayer, creature, isNew)
+	CreatureService.StartPlayer(player, function(
+		discoveringPlayer,
+		creature,
+		isNew,
+		progressChanges
+	)
 		if discoveringPlayer ~= player or not PlayerDataService.IsLoaded(player) then
 			return
 		end
 
 		if isNew then
 			publishState(player, PlayerDataService.GetSnapshot(player))
+			publishProgressFeedback(player, progressChanges)
 			task.spawn(function()
 				local saved, saveError =
 					DataPersistenceService.SaveDiscoveredCreatures(player)
@@ -372,7 +410,7 @@ local function tryAscend(player: Player)
 	CreatureService.StopPlayer(player)
 	PlanetService.Destroy(player)
 
-	local prepared, prepareError, reward, transaction =
+	local prepared, prepareError, reward, transaction, progressChanges =
 		PlayerDataService.BeginAscension(player)
 	if not prepared or not transaction then
 		criticalOperations[player] = nil
@@ -415,6 +453,7 @@ local function tryAscend(player: Player)
 		Kind = "Ascension",
 		Reward = reward,
 	})
+	publishProgressFeedback(player, progressChanges)
 end
 
 local function tryBuyPermanentUpgrade(player: Player, upgradeId: any)
@@ -433,7 +472,7 @@ local function tryBuyPermanentUpgrade(player: Player, upgradeId: any)
 	end
 
 	criticalOperations[player] = true
-	local prepared, reason, upgrade, cost, transaction =
+	local prepared, reason, upgrade, cost, transaction, progressChanges =
 		PlayerDataService.BeginPermanentUpgradePurchase(player, upgradeId)
 	if not prepared or not transaction then
 		criticalOperations[player] = nil
@@ -482,6 +521,204 @@ local function tryBuyPermanentUpgrade(player: Player, upgradeId: any)
 		Name = upgrade.Name,
 		Level = snapshot.PermanentUpgrades[upgrade.Id],
 		Cost = cost,
+	})
+	publishProgressFeedback(player, progressChanges)
+end
+
+local function refreshDailyQuests(player: Player, showFeedback: boolean): boolean
+	if
+		shuttingDown
+		or leavingPlayers[player]
+		or resettingPlayers[player]
+		or criticalOperations[player]
+		or not PlayerDataService.IsLoaded(player)
+	then
+		return false
+	end
+
+	criticalOperations[player] = true
+	local prepared, reason, transaction =
+		PlayerDataService.BeginDailyQuestRefresh(
+			player,
+			QuestConfig.GetCurrentUtcDay()
+		)
+	if not prepared or not transaction then
+		criticalOperations[player] = nil
+		return reason == "NoChange"
+	end
+
+	local saved, saveError =
+		DataPersistenceService.SavePlayer(player, false, "DailyQuestReset", true)
+	if not saved then
+		PlayerDataService.RollbackCriticalOperation(player, transaction)
+		criticalOperations[player] = nil
+		warn(
+			string.format(
+				"[Quests] Daily reset save failed for %s: %s",
+				player.Name,
+				tostring(saveError)
+			)
+		)
+		return false
+	end
+
+	PlayerDataService.CompleteCriticalOperation(player)
+	criticalOperations[player] = nil
+	if player.Parent ~= Players or leavingPlayers[player] or shuttingDown then
+		return true
+	end
+
+	publishState(player, PlayerDataService.GetSnapshot(player))
+	if showFeedback then
+		feedback:FireClient(player, {
+			Kind = "Notice",
+			Message = "DAILY MISSIONS REFRESHED",
+		})
+	end
+	return true
+end
+
+local function tryClaimDailyQuest(player: Player, slot: any)
+	if
+		shuttingDown
+		or leavingPlayers[player]
+		or resettingPlayers[player]
+		or criticalOperations[player]
+		or not PlayerDataService.IsLoaded(player)
+		or type(slot) ~= "number"
+	then
+		return
+	end
+	if not RateLimiter.Allow(player.UserId, "ClaimDailyQuest", 0.5) then
+		return
+	end
+
+	criticalOperations[player] = true
+	local prepared, reason, quest, transaction =
+		PlayerDataService.BeginDailyQuestClaim(
+			player,
+			slot,
+			QuestConfig.GetCurrentUtcDay()
+		)
+	if not prepared or not transaction then
+		criticalOperations[player] = nil
+		if reason == "DailyExpired" then
+			refreshDailyQuests(player, true)
+		elseif player.Parent == Players then
+			local message = if reason == "AlreadyClaimed"
+				then "Mission already claimed"
+				elseif reason == "NotComplete"
+				then "Mission is not complete yet"
+				else "Mission claim unavailable"
+			feedback:FireClient(player, {
+				Kind = "Notice",
+				Message = message,
+			})
+		end
+		return
+	end
+
+	local saved, saveError =
+		DataPersistenceService.SavePlayer(player, false, "DailyQuestClaim", true)
+	if not saved then
+		PlayerDataService.RollbackCriticalOperation(player, transaction)
+		criticalOperations[player] = nil
+		if player.Parent == Players then
+			feedback:FireClient(player, {
+				Kind = "Notice",
+				Message = "Claim was not saved. Reward was not granted.",
+			})
+		end
+		warn(
+			string.format(
+				"[Quests] Daily claim save failed for %s: %s",
+				player.Name,
+				tostring(saveError)
+			)
+		)
+		return
+	end
+
+	PlayerDataService.CompleteCriticalOperation(player)
+	criticalOperations[player] = nil
+	if player.Parent ~= Players or leavingPlayers[player] or shuttingDown then
+		return
+	end
+
+	publishState(player, PlayerDataService.GetSnapshot(player))
+	feedback:FireClient(player, {
+		Kind = "QuestClaimed",
+		RewardType = quest.Reward.Type,
+		Amount = quest.Reward.Amount,
+	})
+end
+
+local function tryClaimGoal(player: Player, goalId: any)
+	if
+		shuttingDown
+		or leavingPlayers[player]
+		or resettingPlayers[player]
+		or criticalOperations[player]
+		or not PlayerDataService.IsLoaded(player)
+		or type(goalId) ~= "string"
+	then
+		return
+	end
+	if not RateLimiter.Allow(player.UserId, "ClaimGoal", 0.5) then
+		return
+	end
+
+	criticalOperations[player] = true
+	local prepared, reason, goal, transaction =
+		PlayerDataService.BeginGoalClaim(player, goalId)
+	if not prepared or not transaction then
+		criticalOperations[player] = nil
+		if player.Parent == Players then
+			local message = if reason == "AlreadyClaimed"
+				then "Goal already claimed"
+				elseif reason == "NotComplete"
+				then "Goal is not complete yet"
+				else "Goal claim unavailable"
+			feedback:FireClient(player, {
+				Kind = "Notice",
+				Message = message,
+			})
+		end
+		return
+	end
+
+	local saved, saveError =
+		DataPersistenceService.SavePlayer(player, false, "GoalClaim", true)
+	if not saved then
+		PlayerDataService.RollbackCriticalOperation(player, transaction)
+		criticalOperations[player] = nil
+		if player.Parent == Players then
+			feedback:FireClient(player, {
+				Kind = "Notice",
+				Message = "Claim was not saved. Reward was not granted.",
+			})
+		end
+		warn(
+			string.format(
+				"[Quests] Goal claim save failed for %s: %s",
+				player.Name,
+				tostring(saveError)
+			)
+		)
+		return
+	end
+
+	PlayerDataService.CompleteCriticalOperation(player)
+	criticalOperations[player] = nil
+	if player.Parent ~= Players or leavingPlayers[player] or shuttingDown then
+		return
+	end
+
+	publishState(player, PlayerDataService.GetSnapshot(player))
+	feedback:FireClient(player, {
+		Kind = "QuestClaimed",
+		RewardType = goal.Reward.Type,
+		Amount = goal.Reward.Amount,
 	})
 end
 
@@ -536,6 +773,8 @@ end)
 
 ascend.OnServerEvent:Connect(tryAscend)
 buyPermanentUpgrade.OnServerEvent:Connect(tryBuyPermanentUpgrade)
+claimDailyQuest.OnServerEvent:Connect(tryClaimDailyQuest)
+claimGoal.OnServerEvent:Connect(tryClaimGoal)
 
 Players.PlayerAdded:Connect(initializePlayer)
 Players.PlayerRemoving:Connect(removePlayer)
@@ -556,9 +795,37 @@ task.spawn(function()
 				and stats
 				and stats.EnergyPerSecond > 0
 			then
-				local snapshot = PlayerDataService.AddEnergy(player, stats.EnergyPerSecond)
+				local snapshot, progressChanges =
+					PlayerDataService.AddEnergy(player, stats.EnergyPerSecond)
 				publishState(player, snapshot)
+				publishProgressFeedback(player, progressChanges)
 			end
+		end
+	end
+end)
+
+-- One server-wide UTC scheduler; no 24-hour timer is created per player.
+task.spawn(function()
+	while not shuttingDown do
+		local now = os.time()
+		local currentDay = QuestConfig.GetCurrentUtcDay(now)
+		local nextUtcDayTimestamp = (currentDay + 1) * 86_400
+		task.wait(math.max(1, nextUtcDayTimestamp - now + 1))
+
+		if shuttingDown then
+			break
+		end
+		for _, player in Players:GetPlayers() do
+			task.spawn(function()
+				for attempt = 1, 5 do
+					if refreshDailyQuests(player, true) then
+						return
+					end
+					if attempt < 5 then
+						task.wait(2)
+					end
+				end
+			end)
 		end
 	end
 end)

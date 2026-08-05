@@ -159,6 +159,52 @@ function FeedbackController:ShowNotice(message: string)
 	end)
 end
 
+function FeedbackController:ShowQuestNotice(message: string)
+	local label = Instance.new("TextLabel")
+	label.AnchorPoint = Vector2.new(0.5, 0)
+	label.BackgroundColor3 = Color3.fromRGB(24, 35, 54)
+	label.BackgroundTransparency = 0.05
+	label.BorderSizePixel = 0
+	label.Font = Enum.Font.GothamBlack
+	label.Position = UDim2.new(0.5, 0, 0, 12)
+	label.Size = UDim2.new(0.58, 0, 0, 42)
+	label.Text = message
+	label.TextColor3 = Color3.fromRGB(255, 210, 111)
+	label.TextScaled = true
+	label.ZIndex = 72
+	label.Parent = self.ScreenGui
+	addTextConstraint(label, 10, 14)
+
+	local sizeConstraint = Instance.new("UISizeConstraint")
+	sizeConstraint.MinSize = Vector2.new(220, 42)
+	sizeConstraint.MaxSize = Vector2.new(400, 42)
+	sizeConstraint.Parent = label
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = label
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 196, 91)
+	stroke.Transparency = 0.35
+	stroke.Parent = label
+
+	task.delay(0.9, function()
+		local tween = TweenService:Create(label, TweenInfo.new(0.22), {
+			BackgroundTransparency = 1,
+			Position = label.Position - UDim2.fromOffset(0, 7),
+			TextTransparency = 1,
+		})
+		TweenService:Create(stroke, TweenInfo.new(0.22), {
+			Transparency = 1,
+		}):Play()
+		tween:Play()
+		tween.Completed:Once(function()
+			label:Destroy()
+		end)
+	end)
+end
+
 function FeedbackController:ShowCreature(name: string, rarity: string, biome: string, isNew: boolean)
 	if not isNew then
 		self:ShowNotice(string.format("Already discovered · %s", name))
@@ -288,6 +334,21 @@ function FeedbackController:Show(payload)
 		and type(payload.Level) == "number"
 	then
 		self:ShowNotice(string.format("%s · LEVEL %d", payload.Name:upper(), payload.Level))
+	elseif payload.Kind == "QuestComplete" then
+		self:ShowQuestNotice("QUEST COMPLETE · READY TO CLAIM")
+	elseif payload.Kind == "GoalComplete" then
+		self:ShowQuestNotice("GOAL COMPLETE · READY TO CLAIM")
+	elseif
+		payload.Kind == "QuestClaimed"
+		and type(payload.RewardType) == "string"
+		and type(payload.Amount) == "number"
+	then
+		local rewardName = if payload.RewardType == "Stardust"
+			then "STARDUST"
+			else "ENERGY"
+		self:ShowQuestNotice(
+			string.format("CLAIMED · +%d %s", payload.Amount, rewardName)
+		)
 	end
 end
 

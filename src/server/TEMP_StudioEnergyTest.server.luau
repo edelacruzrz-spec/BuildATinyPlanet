@@ -93,7 +93,8 @@ grantEnergy.OnServerEvent:Connect(function(player)
 		return
 	end
 
-	local snapshot = PlayerDataService.AddEnergy(player, TEST_ENERGY_AMOUNT)
+	local snapshot, progressChanges =
+		PlayerDataService.AddEnergy(player, TEST_ENERGY_AMOUNT)
 	if not snapshot then
 		return
 	end
@@ -104,6 +105,15 @@ grantEnergy.OnServerEvent:Connect(function(player)
 		Kind = "Notice",
 		Message = "STUDIO TEST: +3B Energy",
 	})
+	if progressChanges and progressChanges.DailyCompleted then
+		task.delay(0.3, function()
+			if player.Parent == Players then
+				feedback:FireClient(player, {
+					Kind = "QuestComplete",
+				})
+			end
+		end)
+	end
 
 	print(string.format("[STUDIO TEST] Granted 3,000,000,000 Energy to %s", player.Name))
 end)

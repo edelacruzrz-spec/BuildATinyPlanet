@@ -3,6 +3,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local GameConstants = require(ReplicatedStorage:WaitForChild("GameConstants"))
 local AscensionController = require(script.Parent:WaitForChild("AscensionController"))
 local CollectionController = require(script.Parent:WaitForChild("CollectionController"))
+local QuestController = require(script.Parent:WaitForChild("QuestController"))
 local UIController = require(script.Parent:WaitForChild("UIController"))
 local FeedbackController = require(script.Parent:WaitForChild("FeedbackController"))
 
@@ -11,6 +12,8 @@ local getState = remotes:WaitForChild("GetState") :: RemoteFunction
 local purchaseUpgrade = remotes:WaitForChild("PurchaseUpgrade") :: RemoteEvent
 local ascend = remotes:WaitForChild("Ascend") :: RemoteEvent
 local buyPermanentUpgrade = remotes:WaitForChild("BuyPermanentUpgrade") :: RemoteEvent
+local claimDailyQuest = remotes:WaitForChild("ClaimDailyQuest") :: RemoteEvent
+local claimGoal = remotes:WaitForChild("ClaimGoal") :: RemoteEvent
 local stateUpdate = remotes:WaitForChild("StateUpdate") :: RemoteEvent
 local feedbackRemote = remotes:WaitForChild("Feedback") :: RemoteEvent
 
@@ -24,6 +27,20 @@ local ascension = AscensionController.new(
 	end,
 	function(upgradeId)
 		buyPermanentUpgrade:FireServer(upgradeId)
+	end
+)
+local quests = QuestController.new(
+	ui.ScreenGui,
+	function(slot)
+		claimDailyQuest:FireServer(slot)
+	end,
+	function(goalId)
+		claimGoal:FireServer(goalId)
+	end,
+	function()
+		collection.Window.Visible = false
+		ascension.AscensionWindow.Visible = false
+		ascension.CosmicWindow.Visible = false
 	end
 )
 
@@ -43,7 +60,22 @@ ui:SetPurchaseHandler(function()
 end)
 
 ui:SetAscendHandler(function()
+	quests:Close()
+	collection.Window.Visible = false
 	ascension:OpenAscension()
+end)
+
+collection.Button.Activated:Connect(function()
+	if collection.Window.Visible then
+		quests:Close()
+		ascension.AscensionWindow.Visible = false
+		ascension.CosmicWindow.Visible = false
+	end
+end)
+
+ascension.CosmicButton.Activated:Connect(function()
+	quests:Close()
+	collection.Window.Visible = false
 end)
 
 stateUpdate.OnClientEvent:Connect(function(snapshot)
@@ -51,6 +83,7 @@ stateUpdate.OnClientEvent:Connect(function(snapshot)
 		ui:Update(snapshot)
 		collection:Update(snapshot)
 		ascension:Update(snapshot)
+		quests:Update(snapshot)
 	end
 end)
 
@@ -68,6 +101,7 @@ task.spawn(function()
 			ui:Update(snapshot)
 			collection:Update(snapshot)
 			ascension:Update(snapshot)
+			quests:Update(snapshot)
 			return
 		end
 
